@@ -1,12 +1,11 @@
 """
 Vercel Serverless Function entry point.
 
-Wraps the FastAPI app using Mangum to handle Vercel's
-serverless function invocations.
+Vercel's Python runtime natively supports ASGI apps (like FastAPI).
+No Mangum needed — just export the app variable.
 
-Vercel routes /api/* to this function, but the FastAPI app
-defines routes without the /api prefix (e.g. /auth/login, /fields).
-We strip the /api prefix so FastAPI can match its routes.
+We wrap the existing FastAPI app to strip the /api prefix,
+since the backend routes are defined without it.
 """
 
 import sys
@@ -17,24 +16,21 @@ backend_path = str(Path(__file__).resolve().parent.parent / "backend" / "souhail
 if backend_path not in sys.path:
     sys.path.insert(0, backend_path)
 
-from mangum import Mangum
-from app.main import app
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from app.main import app as backend_app
 
-# Mangum adapter converts ASGI (FastAPI) to AWS Lambda / Vercel handler
-_mangum_handler = Mangum(app, lifespan="off", api_gateway_base_path="/api")
+# Create a wrapper app that mounts the backend under /api
+# This way /api/auth/login -> backend sees /auth/login
+app = FastAPI()
 
+# CORS must be on the outer app too
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-def handler(event, context):
-    """
-    Vercel serverless handler.
-    Strips the /api prefix from the request path before passing to FastAPI.
-    """
-    # Strip /api prefix from the path for Vercel's HTTP event format
-    if "path" in event and event["path"].startswith("/api"):
-        event["path"] = event["path"][4:] or "/"
-
-    # Also handle rawPath if present (API Gateway v2 format)
-    if "rawPath" in event and event["rawPath"].startswith("/api"):
-        event["rawPath"] = event["rawPath"][4:] or "/"
-
-    return _mangum_handler(event, context)
+app.mount("/api", backend_app)
